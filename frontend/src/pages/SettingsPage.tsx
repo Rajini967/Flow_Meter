@@ -11,6 +11,29 @@ import {
   MqttSettings
 } from "../api";
 
+function formatHighDigitsMap(map: Record<string, number> | undefined): string {
+  if (!map) return "";
+  return Object.entries(map)
+    .map(([deviceId, highDigit]) => `${deviceId}=${highDigit}`)
+    .join("\n");
+}
+
+function parseHighDigitsText(text: string): Record<string, number> {
+  const parsed: Record<string, number> = {};
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const idx = line.indexOf("=");
+    if (idx <= 0) continue;
+    const deviceId = line.slice(0, idx).trim();
+    const highDigitRaw = line.slice(idx + 1).trim();
+    const highDigit = Number(highDigitRaw);
+    if (!deviceId || !Number.isFinite(highDigit) || highDigit <= 0) continue;
+    parsed[deviceId] = highDigit;
+  }
+  return parsed;
+}
+
 export const SettingsPage: React.FC = () => {
   const [unlocked, setUnlocked] = useState(isSettingsUnlocked);
   const [pin, setPin] = useState("");
@@ -20,6 +43,7 @@ export const SettingsPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [highDigitsText, setHighDigitsText] = useState("");
 
   // If user is not unlocked, check whether a PIN is actually required.
   // - If backend has NO SETTINGS_PIN configured => verify with empty pin succeeds => auto-unlock.
@@ -64,6 +88,11 @@ export const SettingsPage: React.FC = () => {
       setPinError(e.message || "Invalid PIN");
     }
   };
+
+  useEffect(() => {
+    if (!settings) return;
+    setHighDigitsText(formatHighDigitsMap(settings.thingsboard_download.high_digits));
+  }, [settings]);
 
   if (!unlocked) {
     return (
@@ -118,8 +147,16 @@ export const SettingsPage: React.FC = () => {
     setError(null);
     setSuccess(null);
     try {
-      const saved = await saveSettings(settings);
+      const payload: SettingsPayload = {
+        ...settings,
+        thingsboard_download: {
+          ...settings.thingsboard_download,
+          high_digits: parseHighDigitsText(highDigitsText)
+        }
+      };
+      const saved = await saveSettings(payload);
       setSettings(saved);
+      setHighDigitsText(formatHighDigitsMap(saved.thingsboard_download.high_digits));
       setSuccess("Settings saved.");
     } catch (e: any) {
       setError(e.message || String(e));
@@ -300,6 +337,15 @@ export const SettingsPage: React.FC = () => {
               onChange={e =>
                 updateDownload({ timeout_seconds: Number(e.target.value) })
               }
+            />
+          </label>
+          <label>
+            High Digit per device (one per line: device_uuid=H)
+            <textarea
+              value={highDigitsText}
+              onChange={e => setHighDigitsText(e.target.value)}
+              rows={6}
+              placeholder="0f32...=10000"
             />
           </label>
         </section>

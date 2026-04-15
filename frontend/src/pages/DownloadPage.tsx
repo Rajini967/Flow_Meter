@@ -145,7 +145,7 @@ export const DownloadPage: React.FC = () => {
 
   return (
     <div className="page">
-      <h2>Download reports</h2>
+      <h2>Telemetry data</h2>
       <form onSubmit={onDownload} className="download-form">
         <div className="download-cards">
           <section className="card">

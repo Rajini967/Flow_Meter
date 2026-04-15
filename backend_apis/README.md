@@ -1,288 +1,243 @@
-# MQTT Gateway API (Backend)
+# Backend APIs - Flow & Chiller
 
-This folder contains the FastAPI backend that:
+This backend service handles telemetry ingestion, processing, persistence, and report generation for the Flow & Chiller platform.
 
-- Subscribes to MQTT topics and keeps a **latest snapshot** per gateway/meter
-- (Optional) Pushes telemetry to ThingsBoard/Antar IoT (push mode)
-- Downloads historical telemetry from ThingsBoard to generate **reports** (download mode)
-- Stores editable configuration in Postgres (**Settings**) and supports **Device Presets**
+## Core Capabilities
 
----
+- Subscribe to MQTT topics and maintain latest gateway/meter snapshot
+- Push realtime telemetry to ThingsBoard/Antar IoT (optional)
+- Download historical telemetry from ThingsBoard and generate reports
+- Persist system settings and device presets in PostgreSQL
+- Support auto-download schedules and email delivery via SMTP
 
-## Project structure
+## Technology Stack
 
-High-level layout (enterprise-friendly):
+- Python `3.11` / `3.12` / `3.13` (recommended)
+- FastAPI `0.126.0`
+- Uvicorn `0.29.0`
+- Pydantic `2.11.0`
+- SQLAlchemy `2.0.29`
+- psycopg2-binary `2.9.11`
+- paho-mqtt `1.6.1`
+- httpx `0.27.2`
+- python-dotenv `1.0.1`
+- openpyxl `3.1.5`
 
-- `app/main.py`: FastAPI app entrypoint (routers + startup/shutdown)
-- `app/api/v1/api.py`: API router aggregator (includes all routers)
-- `app/core/settings.py`: canonical settings loader (DB-first, then `.env`)
-- `app/core/logging.py`: logging config
-- `app/routers/`: HTTP endpoints (download, reports, settings, presets)
-- `app/services/`: ThingsBoard clients/formatters + MQTT payload parsing
-- `app/mqtt/`: MQTT client lifecycle + snapshot storage
-- `app/models/`: Pydantic schemas + SQLAlchemy models
-- `app/db.py`: SQLAlchemy engine/session (used by settings + presets)
+> Python `3.14` may fail while building `pydantic-core`; use `3.11-3.13`.
 
-Compatibility note:
-- `app/config.py` remains as a **shim** that re-exports `get_settings()` and settings models from `app/core/settings.py` so older imports keep working.
+## Project Structure
 
----
+- `app/main.py`: FastAPI entrypoint and startup lifecycle
+- `app/api/v1/api.py`: API router aggregation
+- `app/core/settings.py`: settings loader (DB-first with env fallback)
+- `app/core/logging.py`: logging setup
+- `app/routers/`: route handlers (`download`, `reports`, `settings`, `presets`, etc.)
+- `app/services/`: service layer for ThingsBoard, parsing, formatting
+- `app/mqtt/`: MQTT client lifecycle and in-memory data store
+- `app/models/`: Pydantic and SQLAlchemy models
+- `app/db.py`: DB engine/session configuration
 
-## Requirements
+## Runtime Requirements
 
-- **Python**: 3.11 / 3.12 / 3.13 (recommended).  
-  (`requirements.txt` warns that 3.14 may fail building `pydantic-core`.)
-- **Postgres**: required for Settings + Device Presets persistence.
+- PostgreSQL instance (for `system_settings` and `device_presets`)
+- MQTT broker
+- ThingsBoard/Antar IoT access (if push/download features are enabled)
+- SMTP service (if scheduled email reports are enabled)
 
-Install dependencies:
-
-```bash
-cd backend_apis
-python -m venv venv
-venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-```
-
----
-
-## Database setup on a new system
-
-The React frontend does not have its own database; it uses the **Postgres database configured for the backend**.  
-On any new machine, follow these steps once to create the required tables.
-
-### 1. Create the Postgres database
-
-In Postgres (psql / pgAdmin), create the database that matches your `.env` / defaults:
-
-- `DB_NAME = tb_setup_db`
-- `DB_USER = postgres`
-- `DB_PASSWORD = postgres`
-- `DB_HOST = localhost`
-- `DB_PORT = 5432`
-
-Example with `psql`:
-
-```bash
-createdb tb_setup_db
-```
-
-### 2. Configure connection in `.env`
-
-In `backend_apis/.env` on the new machine, make sure these values match your Postgres instance:
-
-```env
-DB_USER=postgres
-DB_PASSWORD=postgres
-DB_HOST=localhost
-DB_PORT=5432
-DB_NAME=tb_setup_db
-```
-
-### 3. Install dependencies and create tables
-
-From **PowerShell**:
+## Installation
 
 ```powershell
-cd "g:\scripts_to_api\backend_apis"
+cd backend_apis
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+Copy-Item example.env .env
+```
 
-# ONE-TIME ONLY: create all tables in the configured database
+## Database Setup (First Time)
+
+1) Create database in PostgreSQL (default name expected: `tb_setup_db`).
+2) Configure DB env values in `backend_apis/.env`.
+3) Create tables:
+
+```powershell
 python -c "from app.db import Base, engine; import app.models.db_models; Base.metadata.create_all(bind=engine)"
 ```
 
-This last command:
+This initializes required tables including:
+- `system_settings`
+- `device_presets`
 
-- Uses the DB settings from `.env` (or defaults in `app/db.py`).
-- Imports all SQLAlchemy models in `app/models/db_models.py`.
-- Calls `Base.metadata.create_all(bind=engine)` to create the `system_settings` and `device_presets` tables (and any future models) in Postgres.
+## Run Backend
 
-After this, you can run the backend normally.
+```powershell
+cd backend_apis
+.\venv\Scripts\Activate.ps1
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
 
----
+Verify:
+- Health: `http://127.0.0.1:8000/health`
+- Swagger/OpenAPI: `http://127.0.0.1:8000/docs`
 
-## Configuration (`.env`)
+## Run Backend with PM2 (Windows)
 
-Backend reads configuration in this priority order:
+From project root (`flow-and-chiller`):
 
-1. **Postgres `system_settings` row** (Settings page writes here)
-2. Otherwise falls back to **environment variables** from `.env`
+```powershell
+cd "D:\FM\Flow meter\flow-and-chiller"
+pm2 start ecosystem.config.cjs --only flow-backend
+pm2 save
+pm2 status
+```
 
-Your `.env` file is at `backend_apis/.env`.
+Useful backend PM2 commands:
 
-`.env` loading:
-- `app/main.py` loads `backend_apis/.env` automatically at startup using **python-dotenv** (see `requirements.txt`).
-- If you deploy with environment variables already set (Docker/K8s/CI), those still work; `.env` is just a convenience for local dev.
+```powershell
+pm2 logs flow-backend
+pm2 restart flow-backend
+pm2 stop flow-backend
+pm2 delete flow-backend
+```
 
-### Postgres connection
+## Configuration and Environment Variables
 
-Set these if your Postgres isn’t using defaults:
+Primary file: `backend_apis/.env`  
+Template: `backend_apis/example.env`
 
-- `DB_USER` (default: `postgres`)
-- `DB_PASSWORD` (default: `postgres`)
-- `DB_HOST` (default: `localhost`)
-- `DB_PORT` (default: `5432`)
-- `DB_NAME` (default: `tb_setup_db`)
+### App
+
+- `APP_NAME`
+- `APP_LOG_LEVEL`
+- `SETTINGS_PIN`
+
+### Database
+
+- `DB_USER`
+- `DB_PASSWORD`
+- `DB_HOST`
+- `DB_PORT`
+- `DB_NAME`
 
 ### MQTT
 
 - `MQTT_HOST`
 - `MQTT_PORT`
-- `MQTT_USERNAME` (optional)
-- `MQTT_PASSWORD` (optional)
+- `MQTT_USERNAME`
+- `MQTT_PASSWORD`
 - `MQTT_CLIENT_ID_PREFIX`
 - `MQTT_KEEPALIVE`
-- `MQTT_TOPIC_PATTERN` (supports wildcards; e.g. `FM/#`)
+- `MQTT_TOPIC_PATTERN`
 - `MQTT_QOS`
 
-### ThingsBoard / Antar IoT (Push)
+### ThingsBoard Realtime Push
 
 - `THINGSBOARD_BASE_URL`
-- `ENABLE_TELEMETRY_PUSH` (`true/false`)
-- `ENABLE_AUTO_TELEMETRY_PUSH` (`true/false`)
+- `ENABLE_TELEMETRY_PUSH`
+- `ENABLE_AUTO_TELEMETRY_PUSH`
 - `TELEMETRY_TIMEOUT_SECONDS`
-- `ONE_DEVICE_PER_METER` (`true/false`)
-- `TELEMETRY_PUSH_INTERVAL_SECONDS` (0 = only push when MQTT arrives)
+- `THINGSBOARD_DEVICE_TOKEN`
+- `THINGSBOARD_TOKEN_FROM_TOPIC_REGEX`
+- `ONE_DEVICE_PER_METER`
+- `TELEMETRY_PUSH_INTERVAL_SECONDS`
 
-Realtime “Inactive” support:
-- `TELEMETRY_INACTIVITY_TIMEOUT_SECONDS` (e.g. `60`)
+### Inactivity and Scheduler
 
-### ThingsBoard (Download / Reports)
+- `TELEMETRY_INACTIVITY_TIMEOUT_SECONDS`
+- `SCHEDULER_TIMEZONE`
+- `AUTO_DOWNLOAD_VERBOSE_LOGS`
 
-These are used for downloading telemetry for reports:
+### ThingsBoard Download / Reporting
 
 - `THINGSBOARD_USERNAME`
 - `THINGSBOARD_PASSWORD`
-- `THINGSBOARD_DEVICE_ID` (single UUID) OR
-- `THINGSBOARD_DEVICE_IDS` (comma-separated UUIDs)
+- `THINGSBOARD_DEVICE_ID`
+- `THINGSBOARD_DEVICE_IDS`
 - `THINGSBOARD_DOWNLOAD_TIMEOUT_SECONDS`
 
-### Settings page PIN (optional)
+### SMTP (scheduled report emails)
 
-To require a PIN before the UI can access `/settings`:
+- `SMTP_HOST`
+- `SMTP_PORT`
+- `SMTP_USERNAME`
+- `SMTP_PASSWORD`
+- `SMTP_FROM_EMAIL`
+- `SMTP_USE_TLS`
 
-- `SETTINGS_PIN=1234`
+## Configuration Precedence
 
-If `SETTINGS_PIN` is empty/not set, Settings access is allowed without a PIN.
+The backend resolves settings in this order:
 
----
+1. Values saved in PostgreSQL (`system_settings`)
+2. Environment variables from `.env`
 
-## How to run
+This allows runtime changes from the Settings UI without redeploying.
 
-Activate your venv, then run:
-
-```bash
-cd backend_apis
-venv\Scripts\Activate.ps1
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
-
-Health check:
-
-```bash
-curl http://127.0.0.1:8000/health
-```
-
----
-
-## How it works (runtime behavior)
-
-### Startup
-
-On startup (`app/main.py`):
-
-- Logging is configured (level from `APP_LOG_LEVEL`)
-- MQTT client starts and begins tracking latest gateway snapshots
-- If `TELEMETRY_INACTIVITY_TIMEOUT_SECONDS > 0`, backend can set ThingsBoard device inactivity timeout (uses download credentials + device UUIDs)
-- Optional periodic push loop may start if enabled and interval > 0
-
-### MQTT snapshot
-
-MQTT ingestion keeps the latest parsed `GatewayData` in memory.
-
-Endpoints like `/latest-data` and the download router can access that snapshot.
-
-### Reports (daily consumption)
-
-Daily consumption is computed from ThingsBoard timeseries:
-
-- For each device and day:  
-  **daily = last_value_in_day - first_value_in_day**
-- CSV download includes:
-  - start/end sample timestamps and values
-  - daily consumption
-  - status flags (missing/reset)
-
-Timezone behavior:
-- UI-facing CSV times are output in **IST (UTC+05:30)** using a fixed offset to work on Windows without `tzdata`.
-
-### Device presets
-
-Device presets live in Postgres and contain:
-- `name`
-- `device_ids` (comma-separated UUIDs)
-- `keys` (telemetry key list)
-
-Presets are used by reports and download screens to quickly pick devices/keys.
-
----
-
-## API overview (most used endpoints)
+## API Overview
 
 ### System
-
-- `GET /health` → `{ "status": "ok" }`
-- `GET /latest-data` → latest MQTT snapshot
+- `GET /health`
+- `GET /latest-data`
 
 ### Settings
+- `GET /settings`
+- `PUT /settings`
+- `POST /settings/verify-pin`
 
-- `GET /settings` → current settings payload (DB row or env fallback)
-- `PUT /settings` → upsert settings payload (writes DB + clears settings cache)
-- `POST /settings/verify-pin` → verifies Settings PIN (401 if invalid)
-
-### Device presets
-
+### Device Presets
 - `GET /device-presets`
 - `POST /device-presets`
 - `DELETE /device-presets/{id}`
 
 ### Reports
-
-- `GET /reports/daily-consumption?date=YYYY-MM-DD&key=total_consumption`
-- `GET /reports/daily-consumption-csv?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD...`
+- `GET /reports/daily-consumption`
+- `GET /reports/daily-consumption-csv`
 
 ### Download
+- `GET /download/thingsboard`
 
-- `GET /download/thingsboard?...` (downloads telemetry and returns CSV)
+## Data and Report Logic
 
----
+- MQTT payloads are parsed and normalized into latest in-memory snapshot.
+- Daily consumption report formula:
+  - `daily_consumption = last_value_in_day - first_value_in_day`
+- Report timestamps for user-facing CSV output are converted to IST (`UTC+05:30`) using fixed offset logic for Windows compatibility.
+
+## Testing and Quality
+
+- No automated test suite is currently configured in this backend.
+- Recommended improvements:
+  - Add `pytest` for API/service unit tests
+  - Add integration tests for report generation and settings persistence
+  - Add CI pipeline for lint/test checks
+
+## Security Notes
+
+- Never commit real credentials in `.env`.
+- Keep production secrets in secure secret stores / deployment environment settings.
+- Restrict database and broker access to trusted networks.
+- Keep `SETTINGS_PIN` strong if enabled.
 
 ## Troubleshooting
 
-### “ModuleNotFoundError: fastapi”
+### Dependency errors
 
-You’re not in the correct venv (or dependencies aren’t installed). Run:
+Recreate virtual environment and reinstall:
 
-```bash
+```powershell
 cd backend_apis
 python -m venv venv
-venv\Scripts\activate
+.\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
-### Windows timezone errors (tzdata / ZoneInfo)
+### Database connection failures
 
-This project uses a fixed IST offset (UTC+05:30) for report CSV timestamps to avoid `ZoneInfoNotFoundError` on Windows. No extra packages are required for timezone conversion.
+- Verify `DB_*` values in `.env`.
+- Ensure PostgreSQL server is running and reachable.
 
-### Postgres connection errors
+### Telemetry/report download issues
 
-Verify `DB_*` env vars and that Postgres is reachable. Settings/presets require DB access.
-
----
-
-## Development notes
-
-- The API router aggregation lives at `app/api/v1/api.py`.
-- `app/config.py` is intentionally kept as a shim so older imports do not break.
+- Validate ThingsBoard credentials and device UUIDs.
+- Confirm network route to `THINGSBOARD_BASE_URL`.
 

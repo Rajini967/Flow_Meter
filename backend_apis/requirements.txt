@@ -5,6 +5,7 @@ paho-mqtt==1.6.1
 pydantic==2.11.0
 httpx==0.27.2
 SQLAlchemy==2.0.29
-psycopg2-binary==2.9.9
+psycopg2-binary==2.9.11
 fastapi-cors==0.0.6
 python-dotenv==1.0.1
+openpyxl==3.1.5

@@ -21,6 +21,7 @@ export const PresetsPage: React.FC = () => {
   const [name, setName] = useState("");
   const [deviceIds, setDeviceIds] = useState("");
   const [keys, setKeys] = useState("flow_rate,total_consumption");
+  const [highDigit, setHighDigit] = useState("");
 
   const loadPresets = async () => {
     setError(null);
@@ -86,16 +87,25 @@ export const PresetsPage: React.FC = () => {
     }
     setSaving(true);
     try {
+      const parsedHighDigit =
+        highDigit.trim() === "" ? null : Number(highDigit.trim());
+      if (parsedHighDigit !== null && (!Number.isFinite(parsedHighDigit) || parsedHighDigit <= 0)) {
+        setError("H value must be a positive number.");
+        setSaving(false);
+        return;
+      }
       const created = await createDevicePreset({
         name: trimmedName,
         device_ids: ids,
-        keys: keys.trim()
+        keys: keys.trim(),
+        high_digit: parsedHighDigit
       });
       setPresets(prev =>
         [...prev, created].sort((a, b) => a.name.localeCompare(b.name))
       );
       setName("");
       setDeviceIds("");
+      setHighDigit("");
     } catch (e: any) {
       setError(e.message || String(e));
     } finally {
@@ -170,6 +180,16 @@ export const PresetsPage: React.FC = () => {
               onChange={e => setKeys(e.target.value)}
             />
           </label>
+          <label>
+            H value (max totalizer before rollover)
+            <input
+              type="number"
+              step="0.01"
+              placeholder="e.g. 100000"
+              value={highDigit}
+              onChange={e => setHighDigit(e.target.value)}
+            />
+          </label>
           <div className="form-footer">
             <button type="submit" disabled={saving}>
               {saving ? "Saving…" : "Save preset"}
@@ -191,6 +211,7 @@ export const PresetsPage: React.FC = () => {
                   <th>Name</th>
                   <th>Device IDs</th>
                   <th>Keys</th>
+                  <th>H</th>
                   <th />
                 </tr>
               </thead>
@@ -200,6 +221,7 @@ export const PresetsPage: React.FC = () => {
                     <td>{p.name}</td>
                     <td>{p.device_ids.join(", ")}</td>
                     <td>{p.keys}</td>
+                    <td>{p.high_digit ?? ""}</td>
                     <td>
                       <button
                         type="button"

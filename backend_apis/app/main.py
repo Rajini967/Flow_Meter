@@ -27,10 +27,13 @@ from app.services.telemetry_publisher import (
     publish_gateway_telemetry,
     publish_multiple_gateways_telemetry,
 )
+from app.services.auto_download_scheduler import auto_download_loop
 from app.services.thingsboard_client import set_devices_inactivity_timeout
 
 _periodic_push_task: Optional[asyncio.Task] = None
 _inactivity_check_task: Optional[asyncio.Task] = None
+_auto_download_task: Optional[asyncio.Task] = None
+_auto_download_stop_event: Optional[asyncio.Event] = None
 
 
 configure_logging()
@@ -115,7 +118,7 @@ async def _inactivity_check_loop() -> None:
 
 @app.on_event("startup")
 async def on_startup() -> None:
-    global _periodic_push_task, _inactivity_check_task
+    global _periodic_push_task, _inactivity_check_task, _auto_download_task, _auto_download_stop_event
     settings = get_settings()
     logger.info("FastAPI application startup: initializing MQTT client.")
     logger.info(
@@ -173,11 +176,16 @@ async def on_startup() -> None:
             settings.telemetry.inactivity_minutes,
             settings.telemetry.inactivity_check_interval_seconds,
         )
+    _auto_download_stop_event = asyncio.Event()
+    _auto_download_task = asyncio.create_task(
+        auto_download_loop(_auto_download_stop_event, interval_seconds=120)
+    )
+    logger.info("Auto-download scheduler started (poll every 120s)")
 
 
 @app.on_event("shutdown")
 async def on_shutdown() -> None:
-    global _periodic_push_task, _inactivity_check_task
+    global _periodic_push_task, _inactivity_check_task, _auto_download_task, _auto_download_stop_event
     if _periodic_push_task is not None:
         _periodic_push_task.cancel()
         try:
@@ -192,6 +200,16 @@ async def on_shutdown() -> None:
         except asyncio.CancelledError:
             pass
         _inactivity_check_task = None
+    if _auto_download_stop_event is not None:
+        _auto_download_stop_event.set()
+    if _auto_download_task is not None:
+        _auto_download_task.cancel()
+        try:
+            await _auto_download_task
+        except asyncio.CancelledError:
+            pass
+        _auto_download_task = None
+    _auto_download_stop_event = None
     logger.info("FastAPI application shutdown: stopping MQTT client.")
     stop_mqtt()
 

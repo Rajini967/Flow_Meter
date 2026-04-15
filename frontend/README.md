@@ -1,121 +1,133 @@
-# Antar IoT UI (Frontend)
+# Frontend - Flow & Chiller UI
 
-This folder contains the React + Vite (TypeScript) web UI for the MQTT Gateway API backend.
+This folder contains the client application used to interact with the backend APIs for:
 
----
+- Report downloads
+- Daily consumption dashboards
+- Device presets management
+- System settings management
 
-## Requirements
+## Technology Stack
 
-- Node.js (LTS recommended)
-- npm (comes with Node)
+- React `18.2.0`
+- TypeScript `5.6.0`
+- Vite `6.4.1`
+- React Router DOM `6.30.3`
+- Sonner (toast notifications) `2.0.7`
+- Build plugin: `@vitejs/plugin-react-swc`
 
----
+## Runtime Requirements
 
-## Install
+- Node.js LTS (`18+` recommended)
+- npm (bundled with Node.js)
 
-```bash
+## Setup
+
+```powershell
 cd frontend
 npm install
 ```
 
----
+## Environment Variables
 
-## Configure backend URL
+Create `frontend/.env.local` when needed:
 
-By default the UI calls the backend at `http://127.0.0.1:8000`.
-
-To change it, create `frontend/.env.local`:
-
-```bash
+```env
 VITE_API_BASE_URL=http://127.0.0.1:8000
 ```
 
-Restart `npm run dev` after changing env vars.
+- If not set, the app assumes backend at `http://127.0.0.1:8000`.
+- Restart dev server after env changes.
 
----
+## Available Commands
 
-## Run (development)
+```powershell
+npm run dev
+npm run build
+npm run preview
+npm run lint
+```
 
-```bash
+Command notes:
+- `npm run dev`: start development server (default port `5173`)
+- `npm run build`: create production build
+- `npm run preview`: preview production build locally
+- `npm run lint`: placeholder script (`no lint configured`)
+
+## Development Run
+
+```powershell
 cd frontend
 npm run dev
 ```
 
-Open:
-- `http://localhost:5173`
+Open: `http://localhost:5173`
 
-To expose the dev server on your local network so other devices on the same Wi‑Fi/LAN can access it:
+## Run Frontend with PM2 (Windows)
 
-```bash
-cd frontend
+From project root (`flow-and-chiller`):
+
+```powershell
+cd "D:\FM\Flow meter\flow-and-chiller"
+pm2 start ecosystem.config.cjs --only flow-frontend
+pm2 save
+pm2 status
+```
+
+Useful frontend PM2 commands:
+
+```powershell
+pm2 logs flow-frontend
+pm2 restart flow-frontend
+pm2 stop flow-frontend
+pm2 delete flow-frontend
+```
+
+To expose dev server in LAN:
+
+```powershell
 npm run dev -- --host 0.0.0.0
 ```
 
-Then, on this Windows machine, find your local IPv4 address:
+Then access from another machine using:
+`http://<your-local-ip>:5173`
 
-```powershell
-ipconfig
-```
+## Application Routes
 
-Look under the active network adapter for `IPv4 Address`, e.g. `192.168.0.42`.  
-Other devices on the same network can then open:
+- `/download`: download telemetry/report files
+- `/daily`: daily consumption table and export
+- `/presets`: create/manage device presets
+- `/settings`: manage system settings (optionally PIN-protected by backend)
+- `/`: redirects to `/download`
 
-- `http://192.168.0.42:5173`
+## Key Source Files
 
----
+- `src/App.tsx`: router setup and route definitions
+- `src/components/Layout.tsx`: sidebar and app shell
+- `src/api.ts`: API service layer and shared types
+- `src/pages/DownloadPage.tsx`: report download workflows
+- `src/pages/DailyConsumptionPage.tsx`: daily report UI
+- `src/pages/PresetsPage.tsx`: presets CRUD UI
+- `src/pages/SettingsPage.tsx`: settings + PIN flow UI
+- `src/styles.css`: global styling
 
-## Build (production)
+## Backend Dependency
 
-```bash
-cd frontend
-npm run build
-```
+This frontend depends on the backend in `backend_apis/`:
 
-Preview the production build:
-
-```bash
-npm run preview
-```
-
----
-
-## Pages / Routes
-
-The app uses `react-router-dom` and provides these routes:
-
-- `/download` – Download reports
-- `/daily` – Daily consumption (table + CSV download)
-- `/presets` – Device presets
-- `/settings` – Settings (can be PIN-gated by backend `SETTINGS_PIN`)
-- `/` redirects to `/download`
-
----
-
-## Key files
-
-- `src/App.tsx` – routing + page layout
-- `src/components/Layout.tsx` – sidebar + navigation
-- `src/api.ts` – API client and types (uses `VITE_API_BASE_URL`)
-- `src/pages/DownloadPage.tsx`
-- `src/pages/DailyConsumptionPage.tsx`
-- `src/pages/PresetsPage.tsx`
-- `src/pages/SettingsPage.tsx`
-- `src/styles.css` – global styling
-
-Static assets:
-- `Antar_IoT_Logo.png` – sidebar logo
-
----
+- Backend must be reachable at `VITE_API_BASE_URL`
+- CORS must allow frontend origin in deployed environments
 
 ## Troubleshooting
 
-### UI runs but shows API errors
+### API calls failing
 
-- Ensure backend is running (default: `http://127.0.0.1:8000`)
-- Or set `VITE_API_BASE_URL` in `frontend/.env.local`
+- Confirm backend is running and reachable.
+- Validate `VITE_API_BASE_URL` value.
+- Restart frontend server after changing env.
 
-### Settings PIN prompt
+### Settings page asks for PIN
 
-If backend sets `SETTINGS_PIN` in `backend_apis/.env`, the Settings page will prompt for PIN.
-After a browser refresh, it will ask again.
+- This is expected when backend has `SETTINGS_PIN` configured.
+- PIN verification endpoint: `POST /settings/verify-pin`.
 

@@ -24,7 +24,7 @@ export const Layout: React.FC<Props> = ({ children }) => {
               isActive ? "nav-item active" : "nav-item"
             }
           >
-            Download reports
+            Telemetry data
           </NavLink>
           <NavLink
             to="/daily"
@@ -32,7 +32,15 @@ export const Layout: React.FC<Props> = ({ children }) => {
               isActive ? "nav-item active" : "nav-item"
             }
           >
-            Daily consumption
+            Consumption data
+          </NavLink>
+          <NavLink
+            to="/auto-download"
+            className={({ isActive }) =>
+              isActive ? "nav-item active" : "nav-item"
+            }
+          >
+            Auto Download Configuration (Scheduled Reports)
           </NavLink>
           <NavLink
             to="/presets"

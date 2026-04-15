@@ -1,152 +1,175 @@
-# Scripts to API (Antar IoT)
+# Flow & Chiller Monitoring Platform
 
-This repository contains a complete local setup for:
+This repository provides an end-to-end solution for flow/chiller telemetry:
 
-- A **FastAPI backend** that ingests MQTT data, optionally pushes telemetry to ThingsBoard, and generates downloadable reports.
-- A **React (Vite) frontend** UI for Download reports, Daily consumption, Device presets, and Settings.
-- A legacy/alternate Python project folder (`Project_TVCV_Chiller_FTO-11_Python_Code/`) kept in the repo.
+- `backend_apis/`: FastAPI service for MQTT ingestion, ThingsBoard integration, report generation, settings, and presets.
+- `frontend/`: React + Vite web app for download reports, daily consumption, presets, and settings.
+- `Project_TVCV_Chiller_FTO-11_Python_Code/`: legacy/alternate Python code kept for reference.
 
-If you are new to the repo, start here.
+## Technology and Version Matrix
 
----
+| Component | Technology | Version |
+| --- | --- | --- |
+| Backend runtime | Python | `3.11`, `3.12`, or `3.13` |
+| Backend framework | FastAPI | `0.126.0` |
+| ASGI server | Uvicorn | `0.29.0` |
+| ORM/DB layer | SQLAlchemy + psycopg2-binary | `2.0.29` + `2.9.11` |
+| Frontend runtime | Node.js | LTS (`18+` recommended) |
+| Frontend framework | React | `18.2.0` |
+| Frontend build tool | Vite | `6.4.1` |
+| Frontend language | TypeScript | `5.6.0` |
+| Database | PostgreSQL | 13+ recommended |
+| Integrations | MQTT, ThingsBoard/Antar IoT, SMTP | configurable |
 
-## Repository layout
+> Note: Python `3.14` is not recommended for this project because `pydantic-core` build issues may occur.
 
-- `backend_apis/`: FastAPI backend (MQTT + ThingsBoard + reports)
-- `frontend/`: React UI (Vite + TypeScript)
-- `Project_TVCV_Chiller_FTO-11_Python_Code/`: additional Python codebase (separate from FastAPI backend)
+## High-Level Architecture
 
-Each folder has its own documentation:
-- Backend details: `backend_apis/README.md`
+1. MQTT devices publish data to the broker (`MQTT_TOPIC_PATTERN`).
+2. Backend parses messages and stores latest snapshot in memory.
+3. Backend can optionally push live telemetry to ThingsBoard.
+4. Backend downloads historical ThingsBoard data for CSV/XLSX reports.
+5. Frontend consumes backend APIs for reporting, presets, and settings.
+6. PostgreSQL stores persistent system settings and device presets.
 
----
+## Repository Structure
 
-## Quick start (Windows)
+- `backend_apis/README.md`: backend setup, API details, environment config.
+- `frontend/README.md`: frontend setup, routes, build/deploy notes.
+- `postman/`: API collections and request examples.
 
-You will run **two** processes in two terminals:
+## Quick Start (Windows / PowerShell)
 
-- Backend: `http://127.0.0.1:8000`
-- Frontend: `http://localhost:5173`
+Open two terminals from project root (`flow-and-chiller`).
 
-### 1) Backend setup & run
+### 1) Start backend
 
 ```powershell
-cd "g:\scripts_to_api\backend_apis"
+cd backend_apis
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-
-# Create your env file (safe template provided)
-copy example.env .env
-
-# Start the API
+Copy-Item example.env .env
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 Verify:
-- Health: `GET` `http://127.0.0.1:8000/health`
-- Swagger: `http://127.0.0.1:8000/docs`
+- API health: `http://127.0.0.1:8000/health`
+- Swagger docs: `http://127.0.0.1:8000/docs`
 
-### 2) Frontend setup & run
+### 2) Start frontend
 
 ```powershell
-cd "g:\scripts_to_api\frontend"
+cd frontend
 npm install
 npm run dev
 ```
 
-The UI will call the backend at `http://127.0.0.1:8000` by default.
+Open: `http://localhost:5173`
 
-If your backend runs on a different URL/port, set:
-- `frontend/.env.local` with `VITE_API_BASE_URL=http://127.0.0.1:8000`
+## PM2 Setup (Windows) - Frontend + Backend
 
----
+Use this section on the same project in any new system.
 
-## What the system does (high level)
-
-### MQTT ingestion (backend)
-
-The backend subscribes to `MQTT_TOPIC_PATTERN` and parses incoming messages into a normalized in-memory snapshot (`/latest-data`).
-
-### ThingsBoard integration
-
-Two modes:
-
-- **Push (realtime)**: when enabled, incoming MQTT data is pushed to ThingsBoard automatically.
-- **Download (reports)**: credentials + device UUIDs are used to download timeseries for CSV reports.
-
-### Reports
-
-- **Daily consumption** computes per device/day usage from ThingsBoard timeseries using:
-  - \(daily = last\_value\_in\_day - first\_value\_in\_day\)
-- CSV output includes sample start/end timestamps and values.
-- User-facing CSV times are output in **IST (UTC+05:30)** using a fixed offset (works on Windows without `tzdata`).
-
----
-
-## Configuration overview
-
-### Backend `.env`
-
-Backend config is in `backend_apis/.env`. A safe template exists at `backend_apis/example.env`.
-
-Important variables:
-- **MQTT**: `MQTT_HOST`, `MQTT_PORT`, `MQTT_TOPIC_PATTERN`
-- **ThingsBoard base URL**: `THINGSBOARD_BASE_URL`
-- **Download credentials**: `THINGSBOARD_USERNAME`, `THINGSBOARD_PASSWORD`
-- **Device UUIDs for reports/download**: `THINGSBOARD_DEVICE_ID` or `THINGSBOARD_DEVICE_IDS`
-- **Settings PIN (optional)**: `SETTINGS_PIN=1234`
-
-Note:
-- Backend loads `backend_apis/.env` automatically at startup (via `python-dotenv`).
-- Settings stored in Postgres (from the UI) can override env values.
-
-### Frontend API base URL
-
-- Default backend URL: `http://127.0.0.1:8000`
-- Override with `frontend/.env.local`:
-
-```bash
-VITE_API_BASE_URL=http://127.0.0.1:8000
-```
-
----
-
-## UI pages (frontend)
-
-- **Download reports** (`/download`): download CSV reports
-- **Daily consumption** (`/daily`): view daily consumption table + download daily report CSV
-- **Device presets** (`/presets`): save device ID + key presets
-- **Settings** (`/settings`): configure backend settings (can be PIN-protected)
-
----
-
-## Common troubleshooting
-
-### Backend: “ModuleNotFoundError: fastapi”
-
-Activate the venv and install deps:
+### 1) Install prerequisites
 
 ```powershell
-cd "g:\scripts_to_api\backend_apis"
-.\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+cd "D:\FM\Flow meter\flow-and-chiller"
+npm install -g pm2
 ```
 
-### Frontend cannot reach backend
+### 2) Prepare backend and frontend dependencies (first time only)
 
-- Ensure backend is running at `http://127.0.0.1:8000`
-- Or set `frontend/.env.local` with `VITE_API_BASE_URL=...`, then restart the frontend dev server.
+```powershell
+cd "D:\FM\Flow meter\flow-and-chiller\backend_apis"
+python -m venv venv
+.\venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item example.env .env
+```
 
-### Settings PIN not prompting
+```powershell
+cd "D:\FM\Flow meter\flow-and-chiller\frontend"
+npm install
+```
 
-- Set `SETTINGS_PIN` in `backend_apis/.env`
-- Restart backend
-- Refresh `/settings` in the browser (PIN is required again after refresh)
+### 3) Start both apps with PM2
 
----
+```powershell
+cd "D:\FM\Flow meter\flow-and-chiller"
+pm2 start ecosystem.config.cjs
+pm2 save
+pm2 status
+```
 
-## More documentation
+### 4) Daily PM2 commands
 
-- Backend deep dive: `backend_apis/README.md`
+```powershell
+cd "D:\FM\Flow meter\flow-and-chiller"
+pm2 status
+pm2 logs
+pm2 logs flow-backend
+pm2 logs flow-frontend
+pm2 restart flow-backend
+pm2 restart flow-frontend
+pm2 stop flow-backend
+pm2 stop flow-frontend
+pm2 delete flow-backend
+pm2 delete flow-frontend
+pm2 save
+pm2 resurrect
+```
+
+### 5) Auto-run after restart/login
+
+Create a `.bat` file in `shell:startup`:
+
+```bat
+@echo off
+cd /d "D:\FM\Flow meter\flow-and-chiller"
+pm2 resurrect
+start "" "http://localhost:5173"
+```
+
+This restores both PM2 apps automatically after login.
+
+## Environment Configuration
+
+- Backend env template: `backend_apis/example.env`
+- Backend active env file: `backend_apis/.env`
+- Frontend local env override: `frontend/.env.local`
+
+Main required backend configuration groups:
+- `DB_*`: PostgreSQL connectivity
+- `MQTT_*`: MQTT broker + topic settings
+- `THINGSBOARD_*`: realtime push and historical download settings
+- `SMTP_*`: email delivery for scheduled reports
+- `SETTINGS_PIN`: optional PIN for settings page
+
+Frontend:
+- `VITE_API_BASE_URL`: backend base URL (default expected `http://127.0.0.1:8000`)
+
+## Security and Secrets
+
+- Do not commit real `.env` values to version control.
+- Share only sanitized `.env` templates (`example.env`).
+- Rotate credentials (MQTT, ThingsBoard, SMTP, DB) before production rollout.
+
+## Testing and Quality Status
+
+- Frontend currently has no configured lint/test pipeline (`npm run lint` is a placeholder).
+- No automated backend test suite is currently documented.
+- Recommended next step: add `pytest` for backend and ESLint/Vitest for frontend CI checks.
+
+## Deployment Notes
+
+- Run backend behind a reverse proxy (Nginx/IIS) in production.
+- Use environment injection (not checked-in `.env`) for production secrets.
+- Keep CORS settings aligned with deployed frontend domain.
+- Use a process manager/service wrapper for backend uptime monitoring.
+
+## Documentation Links
+
+- Backend guide: `backend_apis/README.md`
+- Frontend guide: `frontend/README.md`
 

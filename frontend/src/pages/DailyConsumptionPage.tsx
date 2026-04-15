@@ -25,6 +25,13 @@ function formatNumber(v?: number | null): string {
   return v.toFixed(2);
 }
 
+function formatStatus(r: DailyConsumptionRow): string {
+  const hText = r.h_used !== null && r.h_used !== undefined ? ` (H=${r.h_used})` : "";
+  if (r.missing) return `Missing${hText}`;
+  if (r.reset_detected) return `Reset${hText}`;
+  return `OK${hText}`;
+}
+
 export const DailyConsumptionPage: React.FC = () => {
   const today = useMemo(() => {
     const d = new Date();
@@ -38,10 +45,10 @@ export const DailyConsumptionPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [presets, setPresets] = useState<DevicePreset[]>([]);
-  const [selectedPresetId, setSelectedPresetId] = useState<number | "">("");
-  const [deviceIds, setDeviceIds] = useState<string>("");
-  const [rangeStart, setRangeStart] = useState<string>(today);
-  const [rangeEnd, setRangeEnd] = useState<string>(today);
+  const [downloadPresetId, setDownloadPresetId] = useState<number | "">("");
+  const [downloadDeviceIds, setDownloadDeviceIds] = useState<string>("");
+  const [rangeStart, setRangeStart] = useState<string>(() => `${today}T00:00:00`);
+  const [rangeEnd, setRangeEnd] = useState<string>(() => `${today}T23:59:59`);
   const [windowStartLocal, setWindowStartLocal] = useState<string>(() => {
     const d = new Date();
     d.setHours(0, 0, 0, 0);
@@ -86,6 +93,8 @@ export const DailyConsumptionPage: React.FC = () => {
 
       const data = await fetchDailyConsumption({
         date: baseDate,
+        preset_id: undefined,
+        device_ids: undefined,
         start_iso: startIso,
         end_iso: endIso
       });
@@ -102,7 +111,7 @@ export const DailyConsumptionPage: React.FC = () => {
   // once when the page is opened.
   useEffect(() => {
     void loadData();
-  }, [today]);
+  }, [today, windowStartLocal, windowEndLocal]);
 
   useEffect(() => {
     (async () => {
@@ -115,52 +124,92 @@ export const DailyConsumptionPage: React.FC = () => {
     })();
   }, []);
 
-  const applyPreset = (presetId: number | "") => {
-    setSelectedPresetId(presetId);
-    if (!presetId) return;
+  const applyDownloadPreset = (presetId: number | "") => {
+    setDownloadPresetId(presetId);
+    if (!presetId) {
+      setDownloadDeviceIds("");
+      return;
+    }
     const preset = presets.find(p => p.id === presetId);
     if (!preset) return;
-    setDeviceIds(preset.device_ids.join(","));
+    setDownloadDeviceIds(preset.device_ids.join(","));
   };
 
-  const buildCsvUrl = () => {
-    const params = new URLSearchParams();
-    params.set("start_date", rangeStart);
-    params.set("end_date", rangeEnd);
-    if (selectedPresetId !== "") {
-      params.set("preset_id", String(selectedPresetId));
-    }
-    if (deviceIds.trim()) {
-      params.set("device_ids", deviceIds.trim());
-    }
-    // key left default (total_consumption)
-    return `${API_BASE_URL}/reports/daily-consumption-csv?${params.toString()}`;
-  };
+  const selectedPresetName =
+    "All devices";
 
   const onDownloadCsv = async () => {
     setDlError(null);
     setDlStatus(null);
-    if (!rangeStart || !rangeEnd) {
-      setDlError("Please select a start and end date.");
-      return;
-    }
     try {
       setDownloading(true);
-      const url = buildCsvUrl();
-      const resp = await fetch(url);
-      if (!resp.ok) {
-        const text = await resp.text();
-        setDlError(
-          text || `Download failed with status ${resp.status}.`
-        );
+      const topStartIso =
+        rangeStart && !Number.isNaN(Date.parse(rangeStart))
+          ? new Date(rangeStart).toISOString()
+          : undefined;
+      const topEndIso =
+        rangeEnd && !Number.isNaN(Date.parse(rangeEnd))
+          ? new Date(rangeEnd).toISOString()
+          : undefined;
+      if (!topStartIso || !topEndIso) {
+        setDlError("Please select a valid top date range.");
         return;
       }
-      const blob = await resp.blob();
-      const disposition = resp.headers.get("Content-Disposition") || "";
-      const match = disposition.match(/filename=\"?([^\";]+)\"?/i);
-      const filename =
-        match?.[1] ||
-        `daily_consumption_${rangeStart}_to_${rangeEnd}.csv`;
+
+      const fetchedRows = await fetchDailyConsumption({
+        date: rangeStart.slice(0, 10),
+        preset_id: downloadPresetId === "" ? undefined : downloadPresetId,
+        device_ids: downloadDeviceIds.trim() || undefined,
+        start_iso: topStartIso,
+        end_iso: topEndIso
+      });
+      if (fetchedRows.length === 0) {
+        setDlError("No data available for the selected top date range.");
+        return;
+      }
+
+      const csvEscape = (value: string): string => {
+        if (value.includes(",") || value.includes("\"") || value.includes("\n")) {
+          return `"${value.replace(/"/g, "\"\"")}"`;
+        }
+        return value;
+      };
+
+      const header = [
+        "meter",
+        "label",
+        "start_date",
+        "start_time",
+        "start_value",
+        "end_date",
+        "end_time",
+        "end_value",
+        "daily",
+        "status"
+      ];
+
+      const lines = [header.join(",")];
+      const selectedStartDate = rangeStart.slice(0, 10);
+      const selectedEndDate = rangeEnd.slice(0, 10);
+      for (const r of fetchedRows) {
+        const line = [
+          r.device_name ?? "",
+          r.device_label ?? "",
+          selectedStartDate,
+          formatTime(r.start_ts_iso),
+          formatNumber(r.start_value),
+          selectedEndDate,
+          formatTime(r.end_ts_iso),
+          formatNumber(r.end_value),
+          formatNumber(r.daily_consumption),
+          formatStatus(r)
+        ].map(v => csvEscape(v ?? ""));
+        lines.push(line.join(","));
+      }
+
+      const csvText = `${lines.join("\n")}\n`;
+      const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+      const filename = `consumption_${rangeStart.slice(0, 19).replace("T", "_").replace(/:/g, "-")}_to_${rangeEnd.slice(0, 19).replace("T", "_").replace(/:/g, "-")}.csv`;
       const link = document.createElement("a");
       link.href = URL.createObjectURL(blob);
       link.download = filename;
@@ -177,22 +226,24 @@ export const DailyConsumptionPage: React.FC = () => {
 
   return (
     <div className="page">
-      <h2>Daily consumption</h2>
+      <h2>Consumption data</h2>
       <section className="card" style={{ maxWidth: 960, marginBottom: "1.5rem" }}>
-        <h3>Download daily report (CSV)</h3>
+        <h3>Download consumption reports (CSV)</h3>
         <div className="form-grid" style={{ gridTemplateColumns: "1fr 1.3fr" }}>
           <div>
             <label>
               Date range
               <div className="inline">
                 <input
-                  type="date"
+                  type="datetime-local"
+                  step={1}
                   value={rangeStart}
                   onChange={e => setRangeStart(e.target.value)}
                 />
                 <span>to</span>
                 <input
-                  type="date"
+                  type="datetime-local"
+                  step={1}
                   value={rangeEnd}
                   onChange={e => setRangeEnd(e.target.value)}
                 />
@@ -203,9 +254,9 @@ export const DailyConsumptionPage: React.FC = () => {
             <label>
               Preset (optional)
               <select
-                value={selectedPresetId}
+                value={downloadPresetId}
                 onChange={e =>
-                  applyPreset(
+                  applyDownloadPreset(
                     e.target.value === "" ? "" : Number(e.target.value)
                   )
                 }
@@ -221,8 +272,8 @@ export const DailyConsumptionPage: React.FC = () => {
             <label>
               Device IDs (optional, comma separated UUIDs)
               <input
-                value={deviceIds}
-                onChange={e => setDeviceIds(e.target.value)}
+                value={downloadDeviceIds}
+                onChange={e => setDownloadDeviceIds(e.target.value)}
                 placeholder="0f32...,43cd..."
               />
             </label>
@@ -238,7 +289,7 @@ export const DailyConsumptionPage: React.FC = () => {
       </section>
 
       <section className="card" style={{ maxWidth: 960 }}>
-        <h3>Daily consumption (all devices)</h3>
+        <h3>Consumption data ({selectedPresetName})</h3>
         <div className="form-grid" style={{ gridTemplateColumns: "1.2fr 1.2fr auto" }}>
           <label>
             From (local time)
@@ -265,7 +316,7 @@ export const DailyConsumptionPage: React.FC = () => {
           </div>
         </div>
         <p style={{ marginBottom: "1rem", color: "#64748b" }}>
-          Showing consumption for devices configured in Settings between the selected
+          Showing consumption for {selectedPresetName.toLowerCase()} between the selected
           start and end times. Times in the table are actual sample times in IST.
         </p>
 
@@ -281,9 +332,11 @@ export const DailyConsumptionPage: React.FC = () => {
             <thead>
               <tr>
                 <th>Meter</th>
-                <th>Date</th>
+                <th>Label</th>
+                <th>Start date</th>
                 <th>Start time</th>
                 <th>Start value</th>
+                <th>End date</th>
                 <th>End time</th>
                 <th>End value</th>
                 <th>Daily</th>
@@ -294,13 +347,15 @@ export const DailyConsumptionPage: React.FC = () => {
               {rows.map(r => (
                 <tr key={r.device_id}>
                   <td>{r.device_name}</td>
+                  <td>{r.device_label || "-"}</td>
                   <td>{r.date}</td>
                   <td>{formatTime(r.start_ts_iso)}</td>
                   <td>{formatNumber(r.start_value)}</td>
+                  <td>{windowEndLocal.slice(0, 10)}</td>
                   <td>{formatTime(r.end_ts_iso)}</td>
                   <td>{formatNumber(r.end_value)}</td>
                   <td>{formatNumber(r.daily_consumption)}</td>
-                  <td>{r.missing ? "Missing" : r.reset_detected ? "Reset" : "OK"}</td>
+                  <td>{formatStatus(r)}</td>
                 </tr>
               ))}
             </tbody>

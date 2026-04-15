@@ -45,6 +45,7 @@ export type ThingsBoardDownloadSettings = {
   device_id: string | null;
   device_ids: string[];
   timeout_seconds: number;
+  high_digits: Record<string, number>;
 };
 
 export type SettingsPayload = {
@@ -58,11 +59,13 @@ export type DevicePreset = {
   name: string;
   device_ids: string[];
   keys: string;
+  high_digit?: number | null;
 };
 
 export type DailyConsumptionRow = {
   device_id: string;
   device_name: string;
+  device_label?: string | null;
   date: string;
   key: string;
   start_ts_iso?: string | null;
@@ -72,9 +75,31 @@ export type DailyConsumptionRow = {
   start_value?: number | null;
   end_value?: number | null;
   daily_consumption?: number | null;
+  h_used?: number | null;
   points: number;
   missing: boolean;
   reset_detected: boolean;
+};
+
+export type AutoDownloadConfig = {
+  is_enabled: boolean;
+  interval_type: "6h" | "8h" | "12h" | "24h" | "custom";
+  custom_interval: number | null;
+  scheduled_time: string;
+  report_type: "daily_consumption";
+  download_path: string;
+  email_enabled: boolean;
+  email_list: string;
+};
+
+export type AutoDownloadExecutionLog = {
+  id: number;
+  status: string;
+  run_time: string;
+  run_time_display?: string | null;  // IST formatted: "DD/MM/YYYY, HH:MM:SS"
+  error_message?: string | null;
+  email_status?: string | null;
+  file_path?: string | null;
 };
 
 /**
@@ -124,7 +149,7 @@ export async function fetchDevicePresets(): Promise<DevicePreset[]> {
 }
 
 export async function createDevicePreset(
-  preset: { name: string; device_ids: string[]; keys: string }
+  preset: { name: string; device_ids: string[]; keys: string; high_digit?: number | null }
 ): Promise<DevicePreset> {
   const res = await fetch(`${API_BASE_URL}/device-presets`, {
     method: "POST",
@@ -163,5 +188,38 @@ export async function fetchDailyConsumption(params: {
   if (params.end_iso) qs.set("end_iso", params.end_iso);
   const res = await fetch(`${API_BASE_URL}/reports/daily-consumption?${qs.toString()}`);
   return handleJson<DailyConsumptionRow[]>(res);
+}
+
+export async function fetchAutoDownloadConfig(): Promise<AutoDownloadConfig> {
+  const res = await fetch(`${API_BASE_URL}/auto-download/config`);
+  return handleJson<AutoDownloadConfig>(res);
+}
+
+export async function saveAutoDownloadConfig(
+  payload: AutoDownloadConfig
+): Promise<AutoDownloadConfig> {
+  const res = await fetch(`${API_BASE_URL}/auto-download/config`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  return handleJson<AutoDownloadConfig>(res);
+}
+
+export async function runAutoDownloadTest(): Promise<{
+  status: string;
+  message: string;
+  email_status: string;
+  file_path?: string | null;
+}> {
+  const res = await fetch(`${API_BASE_URL}/auto-download/test-run`, {
+    method: "POST"
+  });
+  return handleJson(res);
+}
+
+export async function fetchAutoDownloadLogs(limit = 30): Promise<AutoDownloadExecutionLog[]> {
+  const res = await fetch(`${API_BASE_URL}/auto-download/logs?limit=${limit}`);
+  return handleJson<AutoDownloadExecutionLog[]>(res);
 }
 

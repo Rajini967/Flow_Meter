@@ -1,5 +1,4 @@
 import logging
-import os
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Dict, Any
 
@@ -14,7 +13,11 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import get_db
 from app.models.db_models import DevicePreset
-from app.services.thingsboard_client import get_auth_token, get_device_name, get_timeseries
+from app.services.thingsboard_client import (
+    get_auth_token,
+    get_device_info,
+    get_timeseries_paginated,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -22,22 +25,6 @@ router = APIRouter(prefix="/reports", tags=["reports"])
 
 # IST = UTC+5:30 (no DST). Use fixed offset so Windows works without tzdata.
 IST = timezone(timedelta(hours=5, minutes=30))
-
-# Optional max counter value for wrap-around meters.
-# If set (e.g. TOTAL_CONSUMPTION_MAX=1000), daily consumption will treat any
-# drop in the total_consumption counter as a wrap:
-#   usage_segment = (max_counter - prev) + current
-#
-# If not set, drops are still flagged via reset_detected but daily_consumption
-# falls back to 0 for safety (legacy behavior).
-try:
-    _MAX_COUNTER_RAW = os.getenv("TOTAL_CONSUMPTION_MAX")
-    MAX_COUNTER: Optional[float] = (
-        float(_MAX_COUNTER_RAW) if _MAX_COUNTER_RAW and float(_MAX_COUNTER_RAW) > 0 else None
-    )
-except Exception:
-    MAX_COUNTER = None
-
 
 def _utc_iso_to_ist_iso(utc_iso: Optional[str]) -> str:
     """Convert UTC ISO timestamp to IST (UTC+5:30) ISO string for CSV."""
@@ -65,6 +52,7 @@ def _parse_date_to_ts(date_str: str, end_of_day: bool = False) -> int:
 class DailyConsumptionRow(BaseModel):
     device_id: str
     device_name: str
+    device_label: Optional[str] = None
     date: str  # YYYY-MM-DD (UTC)
     key: str
     start_ts: Optional[int] = None
@@ -74,6 +62,7 @@ class DailyConsumptionRow(BaseModel):
     start_value: Optional[float] = None
     end_value: Optional[float] = None
     daily_consumption: Optional[float] = None
+    h_used: Optional[float] = None
     points: int
     missing: bool
     reset_detected: bool
@@ -116,8 +105,25 @@ def daily_consumption(
             ),
         )
 
+    # Build fallback high-digit map from presets (device_id -> H), used when
+    # settings-level map does not contain a value for a device.
+    preset_high_digits_by_device: Dict[str, float] = {}
+    for p in db.query(DevicePreset).all():
+        try:
+            if p.high_digit is None or not str(p.high_digit).strip():
+                continue
+            high_digit_val = float(p.high_digit)
+            if high_digit_val <= 0:
+                continue
+        except Exception:
+            continue
+        for pid in [x.strip() for x in (p.device_ids or "").split(",") if x.strip()]:
+            if pid and pid not in preset_high_digits_by_device:
+                preset_high_digits_by_device[pid] = high_digit_val
+
     # Resolve device IDs: query override > single preset > all presets > settings
     resolved_ids: List[str] = []
+    preset_high_digit: Optional[float] = None
     if device_ids:
         resolved_ids = [x.strip() for x in device_ids.split(",") if x.strip()]
     elif preset_id is not None:
@@ -125,6 +131,11 @@ def daily_consumption(
         if not preset:
             raise HTTPException(status_code=404, detail="Preset not found.")
         resolved_ids = [x.strip() for x in (preset.device_ids or "").split(",") if x.strip()]
+        try:
+            if preset.high_digit is not None and str(preset.high_digit).strip():
+                preset_high_digit = float(preset.high_digit)
+        except Exception:
+            preset_high_digit = None
         if preset.keys:
             # If preset stores keys, prefer it when user didn't pass key explicitly
             # (keep current default behavior if key is already set by query param)
@@ -191,21 +202,24 @@ def daily_consumption(
 
     rows: List[DailyConsumptionRow] = []
     for did in resolved_ids:
-        # Resolve name (fallback to UUID)
+        # Resolve name/label (fallback to UUID/empty label)
+        device_label = ""
         try:
-            name = get_device_name(tb.base_url, jwt, did, timeout=tb.timeout_seconds)
+            info = get_device_info(tb.base_url, jwt, did, timeout=tb.timeout_seconds)
+            name = info.get("name") or did
+            device_label = info.get("label") or ""
         except Exception:
             name = did
 
         try:
-            data: Dict[str, List[Dict[str, Any]]] = get_timeseries(
+            series: List[Dict[str, Any]] = get_timeseries_paginated(
                 base_url=tb.base_url,
                 token=jwt,
                 device_id=did,
-                keys=[key],
+                key=key,
                 start_ts=start_ts,
                 end_ts=end_ts,
-                limit=100_000,
+                page_limit=10000,
                 timeout=tb.timeout_seconds,
             )
         except httpx.HTTPStatusError as e:
@@ -215,12 +229,12 @@ def daily_consumption(
             logger.exception("ThingsBoard timeseries fetch failed: %s", e)
             raise HTTPException(status_code=502, detail=f"ThingsBoard request failed: {e!s}")
 
-        series = data.get(key) or []
         if not series:
             rows.append(
                 DailyConsumptionRow(
                     device_id=did,
                     device_name=name,
+                    device_label=device_label,
                     date=date,
                     key=key,
                     points=0,
@@ -246,6 +260,7 @@ def daily_consumption(
                 DailyConsumptionRow(
                     device_id=did,
                     device_name=name,
+                    device_label=device_label,
                     date=date,
                     key=key,
                     points=len(series),
@@ -255,61 +270,78 @@ def daily_consumption(
             )
             continue
 
-        # Start/end values from first/last valid point in the day.
-        start_ts, start_val = points[0]
-        end_ts, end_val = points[-1]
+        # Ensure chronological order before selecting start/end points.
+        points.sort(key=lambda x: x[0])
 
-        # Determine an effective max counter for wrap-around segments.
-        # Priority:
-        # 1) Explicit TOTAL_CONSUMPTION_MAX from env (if provided)
-        # 2) Auto-detected power-of-10 above the largest observed value
-        max_observed = max(v for _, v in points)
-        # Avoid log math; just use power of 10 >= integer digits of max_observed
-        try:
-            digits = max(1, len(str(int(abs(max_observed)))))
-        except Exception:
-            digits = 6  # sane fallback
-        auto_max_counter = float(10 ** digits)
-        effective_max = (
-            MAX_COUNTER if MAX_COUNTER is not None and MAX_COUNTER > 0 else auto_max_counter
+        # Start/end values from first/last valid point in the selected window.
+        start_point_ts, start_val = points[0]
+        end_point_ts, end_val = points[-1]
+
+        high_digits = tb.high_digits or {}
+        meter_high_digit = (
+            preset_high_digit
+            if preset_high_digit is not None and preset_high_digit > 0
+            else (high_digits.get(did) or preset_high_digits_by_device.get(did))
         )
+        if meter_high_digit is None or meter_high_digit <= 0:
+            rows.append(
+                DailyConsumptionRow(
+                    device_id=did,
+                    device_name=name,
+                    device_label=device_label,
+                    date=date,
+                    key=key,
+                    start_ts=start_point_ts,
+                    end_ts=end_point_ts,
+                    start_ts_iso=datetime.fromtimestamp(
+                        start_point_ts / 1000.0, tz=timezone.utc
+                    ).isoformat(),
+                    end_ts_iso=datetime.fromtimestamp(
+                        end_point_ts / 1000.0, tz=timezone.utc
+                    ).isoformat(),
+                    start_value=start_val,
+                    end_value=end_val,
+                    h_used=None,
+                    points=len(series),
+                    missing=True,
+                    reset_detected=False,
+                )
+            )
+            continue
 
-        # Walk through all consecutive points in the day to compute usage,
-        # correctly handling wrap-around counters.
-        total_delta = 0.0
-        reset = False
-        for i in range(1, len(points)):
-            prev_ts, prev_val = points[i - 1]
-            curr_ts, curr_val = points[i]
-            if curr_val >= prev_val:
-                total_delta += curr_val - prev_val
-            else:
-                # Counter dropped: treat as wrap-around.
-                reset = True
-                total_delta += (effective_max - prev_val) + curr_val
-
-        # Round to 2 decimal places to avoid long floating tails.
-        delta = round(total_delta, 2) if total_delta > 0 else 0.0
+        # Single-rollover formula:
+        # - normal: a <= b => c = b - a
+        # - rollover: a > b => c = (H - a) + b
+        reset = start_val > end_val
+        if not reset:
+            delta = end_val - start_val
+        else:
+            delta = (meter_high_digit - start_val) + end_val
+        if delta < 0:
+            delta = 0.0
+        delta = round(delta, 2)
         start_ts_iso: Optional[str] = None
         end_ts_iso: Optional[str] = None
-        if isinstance(start_ts, (int, float)):
-            start_ts_iso = datetime.fromtimestamp(start_ts / 1000.0, tz=timezone.utc).isoformat()
-        if isinstance(end_ts, (int, float)):
-            end_ts_iso = datetime.fromtimestamp(end_ts / 1000.0, tz=timezone.utc).isoformat()
+        if isinstance(start_point_ts, (int, float)):
+            start_ts_iso = datetime.fromtimestamp(start_point_ts / 1000.0, tz=timezone.utc).isoformat()
+        if isinstance(end_point_ts, (int, float)):
+            end_ts_iso = datetime.fromtimestamp(end_point_ts / 1000.0, tz=timezone.utc).isoformat()
 
         rows.append(
             DailyConsumptionRow(
                 device_id=did,
                 device_name=name,
+                device_label=device_label,
                 date=date,
                 key=key,
-                start_ts=start_ts,
-                end_ts=end_ts,
+                start_ts=start_point_ts,
+                end_ts=end_point_ts,
                 start_ts_iso=start_ts_iso,
                 end_ts_iso=end_ts_iso,
                 start_value=start_val,
                 end_value=end_val,
                 daily_consumption=delta,
+                h_used=float(meter_high_digit),
                 points=len(series),
                 missing=False,
                 reset_detected=reset,
@@ -355,6 +387,7 @@ def daily_consumption_csv(
         [
             "device_name",
             "device_id",
+            "label",
             "date",
             "start_time_ist",
             "end_time_ist",
@@ -382,6 +415,7 @@ def daily_consumption_csv(
                 [
                     r.device_name,
                     r.device_id,
+                    r.device_label or "",
                     r.date,
                     _utc_iso_to_ist_iso(r.start_ts_iso),
                     _utc_iso_to_ist_iso(r.end_ts_iso),

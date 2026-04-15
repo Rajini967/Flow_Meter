@@ -7,12 +7,12 @@ This module is the new canonical location for application configuration.
 
 import os
 from functools import lru_cache
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
 from app.db import SessionLocal
-from app.models.db_models import SystemSettings
+from app.models.db_models import DeviceHighDigit, SystemSettings
 
 
 class MQTTSettings(BaseModel):
@@ -151,6 +151,13 @@ class ThingsBoardDownloadSettings(BaseModel):
         default=30.0,
         description="HTTP timeout for ThingsBoard API calls.",
     )
+    high_digits: Dict[str, float] = Field(
+        default_factory=dict,
+        description=(
+            "Per-device max totalizer value (High Digit Value / H) used for rollover "
+            "consumption calculation. Keys are device UUIDs."
+        ),
+    )
 
 
 class AppSettings(BaseModel):
@@ -196,6 +203,17 @@ def get_settings() -> Settings:
             pass
 
     if row:
+        high_digits: Dict[str, float] = {}
+        try:
+            for item in db.query(DeviceHighDigit).all():
+                try:
+                    if item.device_id and float(item.high_digit) > 0:
+                        high_digits[item.device_id.strip()] = float(item.high_digit)
+                except Exception:
+                    continue
+        except Exception:
+            high_digits = {}
+
         mqtt_settings = MQTTSettings(
             host=row.mqtt_host,
             port=row.mqtt_port,
@@ -238,6 +256,7 @@ def get_settings() -> Settings:
             device_id=row.tb_device_id or None,
             device_ids=tb_ids,
             timeout_seconds=float(row.tb_download_timeout_seconds),
+            high_digits=high_digits,
         )
 
         return Settings(

@@ -1,5 +1,5 @@
 import os
-from typing import Optional
+from typing import Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -7,10 +7,18 @@ from sqlalchemy.orm import Session
 
 from app.config import MQTTSettings, TelemetrySettings, ThingsBoardDownloadSettings
 from app.db import get_db
-from app.models.db_models import SystemSettings
+from app.models.db_models import DeviceHighDigit, SystemSettings
 
 
 router = APIRouter(prefix="/settings", tags=["settings"])
+
+
+def _safe_load_high_digits(db: Session) -> list[DeviceHighDigit]:
+    try:
+        DeviceHighDigit.__table__.create(bind=db.get_bind(), checkfirst=True)
+        return db.query(DeviceHighDigit).all()
+    except Exception:
+        return []
 
 
 class VerifyPinBody(BaseModel):
@@ -44,7 +52,9 @@ class SettingsPayload(BaseModel):
     thingsboard_download: ThingsBoardDownloadSettings
 
 
-def _system_settings_to_payload(row: SystemSettings) -> SettingsPayload:
+def _system_settings_to_payload(
+    row: SystemSettings, row_high_digits: list[DeviceHighDigit]
+) -> SettingsPayload:
     mqtt = MQTTSettings(
         host=row.mqtt_host,
         port=row.mqtt_port,
@@ -73,6 +83,14 @@ def _system_settings_to_payload(row: SystemSettings) -> SettingsPayload:
     tb_ids = []
     if row.tb_device_ids:
         tb_ids = [x.strip() for x in row.tb_device_ids.split(",") if x.strip()]
+    high_digits: Dict[str, float] = {}
+    for item in row_high_digits:
+        try:
+            if item.device_id and float(item.high_digit) > 0:
+                high_digits[item.device_id.strip()] = float(item.high_digit)
+        except Exception:
+            continue
+
     download = ThingsBoardDownloadSettings(
         base_url=row.tb_download_base_url or None,
         username=row.tb_username or None,
@@ -80,6 +98,7 @@ def _system_settings_to_payload(row: SystemSettings) -> SettingsPayload:
         device_id=row.tb_device_id or None,
         device_ids=tb_ids,
         timeout_seconds=float(row.tb_download_timeout_seconds),
+        high_digits=high_digits,
     )
     return SettingsPayload(
         mqtt=mqtt,
@@ -102,7 +121,8 @@ def get_settings_api(db: Session = Depends(get_db)) -> SettingsPayload:
             thingsboard_download=env_settings.thingsboard_download,
         )
 
-    return _system_settings_to_payload(row)
+    row_high_digits = _safe_load_high_digits(db)
+    return _system_settings_to_payload(row, row_high_digits)
 
 
 @router.put("", response_model=SettingsPayload)
@@ -153,6 +173,25 @@ def upsert_settings_api(payload: SettingsPayload, db: Session = Depends(get_db))
         payload.thingsboard_download.timeout_seconds
     )
 
+    # Replace per-device High Digit Value (H) mapping.
+    try:
+        DeviceHighDigit.__table__.create(bind=db.get_bind(), checkfirst=True)
+        db.query(DeviceHighDigit).delete()
+        for device_id, high_digit in payload.thingsboard_download.high_digits.items():
+            did = (device_id or "").strip()
+            if not did:
+                continue
+            try:
+                high_digit_float = float(high_digit)
+            except Exception:
+                continue
+            if high_digit_float <= 0:
+                continue
+            db.add(DeviceHighDigit(device_id=did, high_digit=str(high_digit_float)))
+    except Exception:
+        # If table ops fail, continue saving other settings fields.
+        pass
+
     db.commit()
     db.refresh(row)
 
@@ -166,5 +205,6 @@ def upsert_settings_api(payload: SettingsPayload, db: Session = Depends(get_db))
         # Best-effort; if cache clearing fails, values will refresh on next restart.
         pass
 
-    return _system_settings_to_payload(row)
+    row_high_digits = _safe_load_high_digits(db)
+    return _system_settings_to_payload(row, row_high_digits)
 

@@ -17,7 +17,9 @@ body {
 }
 
 .sidebar {
-  width: 220px;
+  width: 260px;
+  min-width: 260px;
+  flex: 0 0 260px;
   padding: 1.5rem 1rem;
   background: #f9fafb;
   border-right: 1px solid #e5e7eb;
@@ -47,6 +49,7 @@ body {
   text-align: left;
   cursor: pointer;
   font-size: 0.95rem;
+  line-height: 1.25;
   text-decoration: none;
   transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
 }
